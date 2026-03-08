@@ -1,0 +1,28 @@
+﻿[package]
+name = "platformer-3d"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+bevy = "0.18"
+bevy_core_pipeline = "0.18"
+serde = { version = "1", features = ["derive"] }
+ron = "0.8"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+bevy = { version = "0.18", features = ["webgl2"] }
+gloo-net = { version = "0.6", features = ["http"] }
+wasm-bindgen-futures = "0.4"
+serde_json = "1"
+web-sys = { version = "0.3", features = ["Window", "Location", "UrlSearchParams"] }
+crossbeam-channel = "0.5"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+opt-level = "z"
+lto = true
