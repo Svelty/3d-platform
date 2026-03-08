@@ -39,6 +39,7 @@ const RESOLVE_EPSILON: f32 = 0.001;
 const FALL_LIMIT_Y: f32 = -24.0;
 const COYOTE_TIME: f32 = 0.12;
 const JUMP_BUFFER_TIME: f32 = 0.12;
+const TURN_SPEED: f32 = 14.0;
 
 #[derive(Component)]
 pub struct Player;
@@ -48,6 +49,9 @@ pub struct Velocity(pub Vec3);
 
 #[derive(Component)]
 pub struct Grounded(pub bool);
+
+#[derive(Component)]
+pub struct Facing(pub Vec3);
 
 #[derive(Component, Default)]
 pub struct JumpState {
@@ -65,26 +69,52 @@ fn setup_player(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    commands.spawn((
-        Mesh3d(meshes.add(Capsule3d::new(0.35, 0.9))),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: Color::srgb(0.96, 0.55, 0.26),
-            perceptual_roughness: 0.8,
-            ..default()
-        })),
-        Transform::from_translation(Vec3::new(0.0, 3.0, 0.0)),
-        Player,
-        Velocity(Vec3::ZERO),
-        Grounded(false),
-        JumpState::default(),
-    ));
+    let body_material = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.96, 0.55, 0.26),
+        perceptual_roughness: 0.8,
+        ..default()
+    });
+    let nose_material = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.98, 0.95, 0.35),
+        emissive: Color::srgb(0.25, 0.22, 0.05).into(),
+        ..default()
+    });
+
+    commands
+        .spawn((
+            Mesh3d(meshes.add(Capsule3d::new(0.35, 0.9))),
+            MeshMaterial3d(body_material),
+            Transform::from_translation(Vec3::new(0.0, 3.0, 0.0)),
+            Player,
+            Velocity(Vec3::ZERO),
+            Grounded(false),
+            Facing(Vec3::NEG_Z),
+            JumpState::default(),
+        ))
+        .with_children(|parent| {
+            parent.spawn((
+                Mesh3d(meshes.add(Cone::new(0.12, 0.38))),
+                MeshMaterial3d(nose_material),
+                Transform {
+                    translation: Vec3::new(0.0, 0.15, -0.55),
+                    rotation: Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2),
+                    ..default()
+                },
+            ));
+        });
 }
 
 fn reset_player_on_enter(
     current_level: Res<crate::level::CurrentLevel>,
     course: Res<CourseState>,
     mut player_q: Query<
-        (&mut Transform, &mut Velocity, &mut Grounded, &mut JumpState),
+        (
+            &mut Transform,
+            &mut Velocity,
+            &mut Grounded,
+            &mut Facing,
+            &mut JumpState,
+        ),
         With<Player>,
     >,
     mut completion: ResMut<CompletionState>,
@@ -93,7 +123,8 @@ fn reset_player_on_enter(
         return;
     }
 
-    let Ok((mut transform, mut velocity, mut grounded, mut jump_state)) = player_q.single_mut()
+    let Ok((mut transform, mut velocity, mut grounded, mut facing, mut jump_state)) =
+        player_q.single_mut()
     else {
         return;
     };
@@ -101,6 +132,7 @@ fn reset_player_on_enter(
         &mut transform,
         &mut velocity,
         &mut grounded,
+        &mut facing,
         &mut jump_state,
         course.start,
         &mut completion,
@@ -112,13 +144,17 @@ pub fn player_input(
     time: Res<Time>,
     editor: Res<EditorState>,
     completion: Res<CompletionState>,
-    mut player_q: Query<(&mut Velocity, &mut Grounded, &mut JumpState), With<Player>>,
+    camera_q: Query<&Transform, (With<Camera3d>, Without<Player>)>,
+    mut player_q: Query<(&mut Velocity, &mut Grounded, &mut Facing, &mut JumpState), With<Player>>,
 ) {
     if editor.active || completion.finished {
         return;
     }
 
-    let Ok((mut velocity, mut grounded, mut jump_state)) = player_q.single_mut() else {
+    let Ok(camera_transform) = camera_q.single() else {
+        return;
+    };
+    let Ok((mut velocity, mut grounded, mut facing, mut jump_state)) = player_q.single_mut() else {
         return;
     };
 
@@ -136,20 +172,33 @@ pub fn player_input(
         input.x += 1.0;
     }
     if keyboard.pressed(KeyCode::KeyW) || keyboard.pressed(KeyCode::ArrowUp) {
-        input.y -= 1.0;
-    }
-    if keyboard.pressed(KeyCode::KeyS) || keyboard.pressed(KeyCode::ArrowDown) {
         input.y += 1.0;
     }
+    if keyboard.pressed(KeyCode::KeyS) || keyboard.pressed(KeyCode::ArrowDown) {
+        input.y -= 1.0;
+    }
 
-    let desired = input.normalize_or_zero() * MOVE_SPEED;
+    let mut camera_forward = camera_transform.forward().as_vec3();
+    camera_forward.y = 0.0;
+    camera_forward = camera_forward.normalize_or_zero();
+
+    let mut camera_right = camera_transform.right().as_vec3();
+    camera_right.y = 0.0;
+    camera_right = camera_right.normalize_or_zero();
+
+    let desired_direction = (camera_right * input.x + camera_forward * input.y).normalize_or_zero();
+    let desired_velocity = desired_direction * MOVE_SPEED;
     let accel = if grounded.0 { GROUND_ACCEL } else { AIR_ACCEL };
-    velocity.0.x = approach(velocity.0.x, desired.x, accel * dt);
-    velocity.0.z = approach(velocity.0.z, desired.y, accel * dt);
+    velocity.0.x = approach(velocity.0.x, desired_velocity.x, accel * dt);
+    velocity.0.z = approach(velocity.0.z, desired_velocity.z, accel * dt);
 
     if input == Vec2::ZERO && grounded.0 {
         velocity.0.x = approach(velocity.0.x, 0.0, GROUND_FRICTION * dt);
         velocity.0.z = approach(velocity.0.z, 0.0, GROUND_FRICTION * dt);
+    }
+
+    if input != Vec2::ZERO && camera_forward.length_squared() > 0.0 {
+        facing.0 = camera_forward;
     }
 
     try_start_jump(&mut velocity, &mut grounded, &mut jump_state);
@@ -181,7 +230,13 @@ fn move_player(
     completion: Res<CompletionState>,
     course: Res<CourseState>,
     mut player_q: Query<
-        (&mut Transform, &mut Velocity, &mut Grounded, &mut JumpState),
+        (
+            &mut Transform,
+            &mut Velocity,
+            &mut Grounded,
+            &Facing,
+            &mut JumpState,
+        ),
         With<Player>,
     >,
 ) {
@@ -189,7 +244,8 @@ fn move_player(
         return;
     }
 
-    let Ok((mut transform, mut velocity, mut grounded, mut jump_state)) = player_q.single_mut()
+    let Ok((mut transform, mut velocity, mut grounded, facing, mut jump_state)) =
+        player_q.single_mut()
     else {
         return;
     };
@@ -208,6 +264,7 @@ fn move_player(
     resolve_axis_z(&mut pos, &mut velocity.0, &course);
 
     transform.translation = pos;
+    orient_player(&mut transform, facing.0, dt);
 
     if grounded.0 {
         jump_state.coyote_timer = COYOTE_TIME;
@@ -238,7 +295,13 @@ fn handle_special_collisions(
     mut save_status: ResMut<SaveStatus>,
     mut completion: ResMut<CompletionState>,
     mut player_q: Query<
-        (&mut Transform, &mut Velocity, &mut Grounded, &mut JumpState),
+        (
+            &mut Transform,
+            &mut Velocity,
+            &mut Grounded,
+            &mut Facing,
+            &mut JumpState,
+        ),
         With<Player>,
     >,
 ) {
@@ -246,7 +309,8 @@ fn handle_special_collisions(
         return;
     }
 
-    let Ok((mut transform, mut velocity, mut grounded, mut jump_state)) = player_q.single_mut()
+    let Ok((mut transform, mut velocity, mut grounded, mut facing, mut jump_state)) =
+        player_q.single_mut()
     else {
         return;
     };
@@ -256,6 +320,7 @@ fn handle_special_collisions(
             &mut transform,
             &mut velocity,
             &mut grounded,
+            &mut facing,
             &mut jump_state,
             course.start,
             &mut completion,
@@ -270,6 +335,7 @@ fn handle_special_collisions(
             &mut transform,
             &mut velocity,
             &mut grounded,
+            &mut facing,
             &mut jump_state,
             course.start,
             &mut completion,
@@ -291,6 +357,7 @@ fn handle_special_collisions(
                 &mut transform,
                 &mut velocity,
                 &mut grounded,
+                &mut facing,
                 &mut jump_state,
                 course.start,
                 &mut completion,
@@ -320,7 +387,13 @@ fn handle_restart(
     editor: Res<EditorState>,
     mut completion: ResMut<CompletionState>,
     mut player_q: Query<
-        (&mut Transform, &mut Velocity, &mut Grounded, &mut JumpState),
+        (
+            &mut Transform,
+            &mut Velocity,
+            &mut Grounded,
+            &mut Facing,
+            &mut JumpState,
+        ),
         With<Player>,
     >,
 ) {
@@ -328,7 +401,8 @@ fn handle_restart(
         return;
     }
 
-    let Ok((mut transform, mut velocity, mut grounded, mut jump_state)) = player_q.single_mut()
+    let Ok((mut transform, mut velocity, mut grounded, mut facing, mut jump_state)) =
+        player_q.single_mut()
     else {
         return;
     };
@@ -336,6 +410,7 @@ fn handle_restart(
         &mut transform,
         &mut velocity,
         &mut grounded,
+        &mut facing,
         &mut jump_state,
         course.start,
         &mut completion,
@@ -354,6 +429,18 @@ fn try_start_jump(velocity: &mut Velocity, grounded: &mut Grounded, jump_state: 
     velocity.0.y = JUMP_SPEED;
     jump_state.buffer_timer = 0.0;
     jump_state.coyote_timer = 0.0;
+}
+
+fn orient_player(transform: &mut Transform, facing: Vec3, dt: f32) {
+    let horizontal_facing = Vec3::new(facing.x, 0.0, facing.z).normalize_or_zero();
+    if horizontal_facing.length_squared() <= 0.01 {
+        return;
+    }
+
+    let target_rotation = Quat::from_rotation_arc(Vec3::NEG_Z, horizontal_facing);
+    transform.rotation = transform
+        .rotation
+        .slerp(target_rotation, (TURN_SPEED * dt).min(1.0));
 }
 
 fn approach(current: f32, target: f32, max_delta: f32) -> f32 {
@@ -451,14 +538,17 @@ fn respawn_player(
     transform: &mut Transform,
     velocity: &mut Velocity,
     grounded: &mut Grounded,
+    facing: &mut Facing,
     jump_state: &mut JumpState,
     start: IVec3,
     completion: &mut CompletionState,
 ) {
     transform.translation =
         spawn_point_to_world(start) + Vec3::new(0.0, PLAYER_HALF_EXTENTS.y + 0.05, 0.0);
+    transform.rotation = Quat::IDENTITY;
     velocity.0 = Vec3::ZERO;
     grounded.0 = false;
+    facing.0 = Vec3::NEG_Z;
     jump_state.coyote_timer = 0.0;
     jump_state.buffer_timer = 0.0;
     completion.finished = false;

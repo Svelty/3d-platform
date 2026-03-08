@@ -1,4 +1,4 @@
-﻿use bevy::prelude::*;
+use bevy::prelude::*;
 use bevy::render::camera::CameraRenderGraph;
 use bevy::ui::IsDefaultUiCamera;
 use bevy_core_pipeline::core_3d::graph::Core3d;
@@ -239,4 +239,3 @@ fn cursor_to_plane(
     }
     Some(ray.origin + direction * t)
 }
-
